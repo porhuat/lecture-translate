@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>講課收音</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#17130f);--ink:light-dark(#201a15,#f6efe6);--soft:light-dark(#6b6057,#b3a698);--deep:light-dark(#8a2f12,#7a2b11);--gold:#ffcf6b;--line:light-dark(#e0d6cb,#40372f);--warn:light-dark(#a3221b,#ff9c8c)}
+*{box-sizing:border-box;min-width:0}html,body{height:100%}p,h1{margin:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.55 system-ui,"PingFang TC",sans-serif;display:flex;flex-direction:column}
+header{background:var(--deep);color:#fff;padding:14px 22px;display:flex;justify-content:space-between;gap:12px;align-items:center}h1{font-size:21px}
+#pc{font-weight:700;font-size:16px;display:flex;gap:8px;align-items:center}#pc::before{content:"";width:12px;height:12px;border-radius:50%;background:#ffffff66}.pc #pc::before{background:var(--gold)}
+#talk{flex:1;overflow-y:auto;padding:22px;font-size:22px}#talk p{margin-bottom:12px}#now{color:var(--soft)}
+footer{border-top:1px solid var(--line);padding:16px 22px calc(18px + env(safe-area-inset-bottom,0px))}
+button{font:inherit;font-weight:700;font-size:23px;width:100%;min-height:70px;border:0;border-radius:18px;background:var(--deep);color:#fff}.on button{background:none;color:var(--ink);border:2px solid var(--line)}button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+#note{margin-top:10px;text-align:center;font-size:16px;color:var(--soft);min-height:26px}#note.bad{color:var(--warn);font-weight:700}
+</style>
+</head>
+<body>
+<header><h1>講課收音</h1><span id="pc">正在連線</span></header>
+<main id="talk"><p id="now">放在講師旁邊，按「開始收音」，允許麥克風。</p></main>
+<footer><button id="go">開始收音</button><p id="note" aria-live="polite"></p></footer>
+<script>
+{
+// Sends short messages between the lecturer and the listeners through free public message servers.
+// Everything is locked with the key in the QR code before it leaves, so the servers cannot read it.
+const SERVERS=window.TEST_SERVERS||['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://test.mosquitto.org:8081/mqtt'];
+const b64=b=>btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''),unb64=t=>Uint8Array.from(atob(t.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+const newRoom=()=>b64(crypto.getRandomValues(new Uint8Array(9)))+'.'+b64(crypto.getRandomValues(new Uint8Array(16)));
+async function link(room,hear,send,onmessage,onstate){
+  const [id,secret]=room.split('.'),key=await crypto.subtle.importKey('raw',unb64(secret),'AES-GCM',false,['encrypt','decrypt']);
+  const E=new TextEncoder(),D=new TextDecoder(),topic=x=>'lecture-translate/'+id+'/'+x,open=new Set(),socks=new Set();let closed=false;
+  const text=t=>{const b=E.encode(t);return [b.length>>8,b.length&255,...b]};
+  const packet=(type,body)=>{const head=[type];let n=body.length;do{let x=n%128;n=n>>7;if(n)x|=128;head.push(x)}while(n);return Uint8Array.from([...head,...body])};
+  async function read(payload){
+    try{const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:payload.slice(0,12)},key,payload.slice(12));onmessage(JSON.parse(D.decode(plain)))}catch{}
+  }
+  function connect(url,wait=1000){
+    if(closed)return;
+    let ws,ping,quiet=0,buffer=new Uint8Array(0);
+    try{ws=new WebSocket(url,'mqtt')}catch{return}
+    ws.binaryType='arraybuffer';socks.add(ws);
+    const slow=setTimeout(()=>ws.close(),10000);
+    ws.onopen=()=>ws.send(packet(0x10,[...text('MQTT'),4,2,0,60,...text('lt'+Math.random().toString(36).slice(2,14))]));
+    ws.onmessage=e=>{
+      quiet=0;const add=new Uint8Array(e.data),all=new Uint8Array(buffer.length+add.length);all.set(buffer);all.set(add,buffer.length);buffer=all;
+      for(;;){
+        let i=1,n=0,m=1,more=true;while(more){if(i>=buffer.length)return;const x=buffer[i++];n+=(x&127)*m;m*=128;more=x>127}
+        if(buffer.length<i+n)return;
+        const type=buffer[0]>>4,body=buffer.slice(i,i+n);buffer=buffer.slice(i+n);
+        if(type===2){
+          clearTimeout(slow);if(body[1]){ws.close();return}
+          ws.send(packet(0x82,[0,1,...text(topic(hear)),0]));wait=1000;open.add(ws);onstate(open.size);
+          ping=setInterval(()=>{if(++quiet>2)ws.close();else ws.send(Uint8Array.from([0xC0,0]))},25000);
+        }else if(type===3)read(body.slice(2+(body[0]<<8|body[1])));
+      }
+    };
+    ws.onclose=()=>{clearInterval(ping);clearTimeout(slow);socks.delete(ws);if(open.delete(ws))onstate(open.size);if(!closed)setTimeout(()=>connect(url,Math.min(wait*2,20000)),wait)};
+  }
+  SERVERS.forEach(u=>connect(u));
+  return {
+    async send(data){
+      const iv=crypto.getRandomValues(new Uint8Array(12)),box=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,E.encode(JSON.stringify(data))));
+      const p=packet(0x30,[...text(topic(send)),...iv,...box]);for(const ws of open)if(ws.readyState===1)ws.send(p);
+    },
+    close(){closed=true;socks.forEach(w=>w.close())}
+  };
+}
+const $=i=>document.getElementById(i),SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let on=false,rec=null,line=null,servers=0,heard=0,count=Date.now(),full='',sent=0,pause,last=0,fails=0,shown=0,lock=null;const recent=[];
+const note=(t,bad)=>{$('note').textContent=t;$('note').classList.toggle('bad',!!bad)};
+function state(){const live=servers>0&&Date.now()-heard<30000;document.body.classList.toggle('pc',live);$('pc').textContent=!servers?'正在連線':live?'電腦已連線':'等電腦打開網頁'}
+// What was said and not sent yet goes to the computer.
+function push(){
+  clearTimeout(pause);const zh=full.slice(sent).trim();sent=full.length;$('now').textContent='';if(!zh)return;
+  const p=document.createElement('p');p.textContent=zh;$('now').before(p);while($('talk').children.length>80)$('talk').firstElementChild.remove();$('talk').scrollTop=$('talk').scrollHeight;
+  recent.push({n:++count,zh});if(recent.length>3)recent.shift();line?.send({list:recent});
+}
+function hear(e){
+  last=Date.now();fails=0;let text='',final=true;
+  // Some phones repeat what was said before in each new result.
+  for(let i=0;i<e.results.length;i++){const t=e.results[i][0].transcript;text=text&&t.startsWith(text)?t:text+t;final=e.results[i].isFinal}
+  if(!text||text===full&&!final)return;
+  // The iPad sometimes drops the words and starts again from nothing.
+  if(text.length<full.length&&!full.startsWith(text)&&text[0]!==full[0]){push();sent=0}
+  full=text;if(sent>full.length)sent=full.length;
+  const now=full.slice(sent);$('now').textContent=now;$('talk').scrollTop=$('talk').scrollHeight;
+  if(now&&Date.now()-shown>500){shown=Date.now();line?.send({now})}
+  clearTimeout(pause);
+  // Safari seldom says that a sentence is over, so a short silence counts as the end.
+  if(final||now.length>70)push();else pause=setTimeout(push,1300);
+}
+function listen(){
+  const r=rec=new SR();r.lang='zh-TW';r.continuous=true;r.interimResults=true;full='';sent=0;last=Date.now();
+  r.onresult=e=>{if(rec===r)hear(e)};
+  r.onerror=e=>{
+    if(rec!==r||e.error==='no-speech'||e.error==='aborted')return;
+    if(e.error==='not-allowed'||e.error==='service-not-allowed'){stop();note('不能收音。到 iPad 設定打開「聽寫」，並允許 Safari 使用麥克風，再按一次。',true)}
+    else if(e.error==='audio-capture'){stop();note('麥克風被別的 App 用了。關掉別的 App 再試。',true)}
+    else if(++fails>4){stop();note('一直聽不到：'+e.error+'。檢查網路，再按開始收音。',true)}
+  };
+  r.onend=()=>{if(rec!==r)return;push();if(on)setTimeout(()=>{if(on&&rec===r)again()},fails?800:80)};
+  r.start();
+}
+const again=()=>{try{listen()}catch{stop();note('收音停了，再按一次開始收音。',true)}};
+const stay=()=>{if(on&&!document.hidden)navigator.wakeLock?.request('screen').then(x=>lock=x).catch(()=>{})};
+function show(){document.body.classList.toggle('on',on);$('go').textContent=on?'停止收音':'開始收音'}
+function stop(){push();on=false;const r=rec;rec=null;try{r?.abort()}catch{}lock?.release().catch(()=>{});show()}
+$('go').onclick=()=>{
+  if(on){stop();note('已停止。');return}
+  if(!SR){note('這個瀏覽器不能聽中文。iPad 請用 Safari 打開。',true);return}
+  on=true;fails=0;$('now').textContent='';show();note('正在聽。螢幕要開著，不要切到別的 App。');again();stay();
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(on){stop();note('離開畫面就會停止收音。再按一次開始收音。',true)}}else stay()});
+// Listening can hang without a word. After a long silence it starts afresh.
+setInterval(()=>{if(on&&rec&&Date.now()-last>25000){const r=rec;last=Date.now();rec=null;try{r.abort()}catch{}push();setTimeout(()=>{if(on&&!rec)again()},300)}},5000);
+const room=location.hash.slice(1);
+if(!/^[\w-]{12}\.[\w-]{22}$/.test(room)){$('pc').textContent='沒有連線';$('now').textContent='請掃電腦上「用 iPad 收音」的 QR code。';$('go').disabled=true}
+else link(room,'pc','mic',m=>{heard=Date.now();state()},n=>{servers=n;state();if(n)line?.send({hi:1})}).then(x=>{line=x;setInterval(()=>{state();line.send({hi:1})},10000);if(servers)line.send({hi:1})});
+addEventListener('hashchange',()=>location.reload());
+}
+</script>
+</body>
+</html>
