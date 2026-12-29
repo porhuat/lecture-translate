@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>講課即時翻譯</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#17130f);--ink:light-dark(#201a15,#f6efe6);--soft:light-dark(#6b6057,#b3a698);--deep:light-dark(#8a2f12,#7a2b11);--gold:#ffcf6b;--line:light-dark(#e0d6cb,#40372f);--side:light-dark(#faf5ef,#1f1a15);--warn:light-dark(#a3221b,#ff9c8c)}
+*{box-sizing:border-box;min-width:0}html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif;display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 360px;grid-template-areas:"head head" "talk side" "bar side"}
+button,input,select{font:inherit;color:inherit}button{border:1.5px solid var(--line);background:var(--bg);border-radius:12px;min-height:44px;padding:6px 14px;font-weight:700;cursor:pointer}
+input,select{border:1.5px solid var(--line);background:var(--bg);border-radius:10px;min-height:44px;padding:6px 10px;width:100%}
+:focus-visible{outline:3px solid var(--gold);outline-offset:1px}h1,h2,p{margin:0}[hidden]{display:none!important}
+header{grid-area:head;background:var(--deep);color:#fff;padding:12px 24px;display:flex;justify-content:space-between;align-items:center;gap:16px}
+h1{font-size:22px}#status{font-weight:700;display:flex;align-items:center;gap:8px}#status::before{content:"";width:12px;height:12px;border-radius:50%;background:#ffffff66}.on #status::before{background:var(--gold)}
+#talk{grid-area:talk;overflow-y:auto;padding:24px 28px}
+#talk>div{margin:0 0 20px;max-width:46em;color:var(--soft)}#talk .en{font-size:21px;line-height:1.35;font-weight:500}#talk .zh{font-size:16px}#talk .now{color:var(--ink)}#talk .now .en{font-size:31px;font-weight:700;line-height:1.25}
+#talk mark{background:var(--gold);color:#201a15;border-radius:4px;padding:0 3px}#talk .miss{color:var(--warn);font-size:14px;font-weight:700}
+#hearing{color:var(--soft);font-size:19px;min-height:30px}#empty{color:var(--soft);font-size:18px;max-width:34em}#empty b{color:var(--ink)}#empty ol{padding-left:1.4em}
+#bar{grid-area:bar;border-top:1px solid var(--line);padding:14px 24px;display:grid;gap:10px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}#go{background:var(--deep);border-color:var(--deep);color:#fff;font-size:21px;min-height:58px;padding:6px 34px}
+#mute[aria-pressed=true]{background:var(--gold);color:#201a15;border-color:var(--gold)}#voice{width:auto;flex:1 1 180px}#typed{flex:1 1 200px;width:auto}
+#note{min-height:25px}#note.bad{color:var(--warn);font-weight:700}
+aside{grid-area:side;background:var(--side);border-left:1px solid var(--line);padding:18px;overflow-y:auto}h2{font-size:18px}aside p{font-size:14px;color:var(--soft);margin:4px 0 12px}
+.term{display:grid;grid-template-columns:1fr 1.15fr 44px;gap:6px;margin-bottom:6px}.term button{padding:0;font-weight:500;color:var(--soft)}
+@media(max-width:860px){body{display:block;height:auto}#talk{min-height:45vh}aside{border-left:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<header><h1>講課即時翻譯</h1><span id="status">還沒開始</span></header>
+<main id="talk"><div id="empty"><b>開始之前</b><ol><li>戴上耳機，不然麥克風會聽到英文的聲音，又拿去翻譯</li><li>按「開始聽」，問你能不能用麥克風時，選允許</li><li>第一次要下載中文和翻譯的資料，等它跑完</li></ol></div><p id="hearing"></p></main>
+<section id="bar">
+<div class="row"><button id="go">開始聽</button><button id="cloud" hidden>改用網路版（聲音會傳到 Google）</button><button id="mute" aria-pressed="true">唸出英文：開</button><select id="voice" aria-label="英文聲音"></select><button id="try">試聽</button></div>
+<div class="row"><input id="typed" aria-label="打中文測試翻譯" placeholder="不想用說的，可以打中文測試" autocomplete="off"><button id="send">翻譯</button><button id="copy">複製紀錄</button></div>
+<p id="note" aria-live="polite"></p>
+</section>
+<aside><h2>詞彙表</h2><p>左邊中文，右邊英文，會固定這樣翻。常常被聽錯的話，用 / 加上聽錯的字，例如「點傳師/典傳師」。這些英文是先放的，請翻譯的人確認。</p><div id="terms"></div><button id="more">＋ 加一個詞</button></aside>
+<script>
+{
+const $=i=>document.getElementById(i),SR=window.SpeechRecognition||window.webkitSpeechRecognition,pair={sourceLanguage:'zh-Hant',targetLanguage:'en'};
+const read=(k,d)=>{try{return JSON.parse(localStorage.getItem('lecture '+k))??d}catch{return d}},keep=(k,v)=>{try{localStorage.setItem('lecture '+k,JSON.stringify(v))}catch{}};
+let terms=read('terms',[['一貫道','I-Kuan Tao'],['點傳師/典傳師','Dian Chuan Shi'],['求道','receive the Tao'],['道親','Tao members'],['佛堂','temple'],['講師','lecturer'],['天命','Heavenly Mandate'],['彌勒佛','Maitreya Buddha'],['濟公活佛','Ji Gong Living Buddha']]);
+let on=false,rec=null,translator=null,making=null,local=true,aloud=true,chain=Promise.resolve(),lock=null,fails=0;const log=[];
+const note=(t,bad)=>{$('note').textContent=t;$('note').classList.toggle('bad',!!bad)};
+const show=()=>{document.body.classList.toggle('on',on);$('status').textContent=on?'正在聽':'已停止';$('go').textContent=on?'停止':'開始聽'};
+
+function drawTerms(){
+  $('terms').replaceChildren(...terms.map((t,i)=>{
+    const d=document.createElement('div');d.className='term';
+    [0,1].forEach(k=>{const x=document.createElement('input');x.value=t[k];x.setAttribute('aria-label',k?'英文':'中文');x.oninput=()=>{t[k]=x.value;keep('terms',terms)};d.append(x)});
+    const b=document.createElement('button');b.textContent='✕';b.setAttribute('aria-label','刪除 '+t[0]);b.onclick=()=>{terms.splice(i,1);keep('terms',terms);drawTerms()};d.append(b);return d;
+  }));
+}
+$('more').onclick=()=>{terms.push(['','']);drawTerms();$('terms').lastChild.firstChild.focus()};
+
+// Puts the fixed English words into the Chinese sentence, longest word first.
+function fix(text){
+  const list=terms.flatMap(([zh,en])=>en.trim()?zh.split(/[\/／]/).map(x=>[x.trim(),en.trim()]).filter(x=>x[0]):[]).sort((a,b)=>b[0].length-a[0].length),used=[];
+  let out='';
+  for(let i=0;i<text.length;){const hit=list.find(x=>text.startsWith(x[0],i));if(hit){out+=' '+hit[1]+' ';if(!used.includes(hit[1]))used.push(hit[1]);i+=hit[0].length}else out+=text[i++]}
+  return {text:out.replace(/ {2,}/g,' ').trim(),used};
+}
+function getTranslator(){
+  if(!('Translator' in window))return Promise.reject(new Error('no translator'));
+  return making??=Translator.create({...pair,monitor(m){m.addEventListener('downloadprogress',e=>note('正在下載翻譯資料 '+Math.round(e.loaded*100)+'%'))}}).then(t=>translator=t).catch(e=>{making=null;throw e});
+}
+const reason=e=>e?.message==='no translator'?'這個瀏覽器沒有內建翻譯。請用電腦版的 Chrome，並更新到最新版。':'翻譯資料沒有準備好：'+(e?.message||e)+'。檢查網路，再按一次。';
+
+// Sentences are translated one after another, so that they stay in order.
+function sentence(zh){
+  zh=zh.trim();if(!zh)return;
+  const start=performance.now();$('empty')?.remove();
+  const d=document.createElement('div'),en=document.createElement('p'),z=document.createElement('p');
+  en.className='en';en.lang='en';en.textContent='…';z.className='zh';z.textContent=zh;d.append(en,z);$('hearing').before(d);
+  const item={zh,en:''};log.push(item);while($('talk').children.length>151)$('talk').firstElementChild.remove();
+  chain=chain.then(async()=>{
+    try{
+      const {text,used}=fix(zh),out=(await (await getTranslator()).translate(text)).trim();item.en=out;
+      $('talk').querySelector('.now')?.classList.remove('now');d.classList.add('now');mark(en,out,used);
+      const lost=used.filter(w=>!out.toLowerCase().includes(w.toLowerCase()));
+      if(lost.length){const p=document.createElement('p');p.className='miss';p.textContent='這個詞沒有翻對：'+lost.join('、');d.append(p);item.lost=lost}
+      item.ms=Math.round(performance.now()-start);speak(out);
+    }catch(e){en.textContent='（沒有翻譯）';item.en='(failed)';note(reason(e),true)}
+    $('talk').scrollTo({top:$('talk').scrollHeight,behavior:'smooth'});
+  });
+}
+function mark(el,text,used){
+  const words=[...used].sort((a,b)=>b.length-a.length).map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+  if(!words.length){el.textContent=text;return}
+  el.replaceChildren(...text.split(new RegExp('('+words.join('|')+')','i')).map((t,i)=>{if(i%2){const m=document.createElement('mark');m.textContent=t;return m}return t}));
+}
+
+const synth=window.speechSynthesis;let queued=0;
+function voices(){
+  const list=(synth?.getVoices()||[]).filter(v=>/^en/i.test(v.lang)),was=read('voice','');
+  $('voice').replaceChildren(...list.map(v=>{const o=document.createElement('option');o.value=v.voiceURI;o.textContent=v.name+(v.localService?'':'（網路）');return o}));
+  const best=list.find(v=>v.voiceURI===was)||list.find(v=>v.localService&&/US/i.test(v.lang))||list[0];if(best)$('voice').value=best.voiceURI;
+  if(!list.length){const o=document.createElement('option');o.textContent='找不到英文聲音';$('voice').append(o)}
+}
+voices();if(synth)synth.onvoiceschanged=voices;$('voice').onchange=()=>keep('voice',$('voice').value);
+function speak(text,test){
+  if(!aloud&&!test||!text||!synth)return;
+  const v=synth.getVoices().find(v=>v.voiceURI===$('voice').value);
+  // Short pieces, since Chrome can stop in the middle of a long one.
+  for(const part of text.match(/[^.!?;]+[.!?;]*/g)||[text]){
+    if(!part.trim())continue;
+    const u=new SpeechSynthesisUtterance(part.trim());u.lang='en-US';if(v)u.voice=v;
+    // Talks a little faster when it falls behind.
+    u.rate=queued>4?1.3:queued>2?1.15:1;queued++;(speak.held??=new Set()).add(u);let begun=false;
+    u.onstart=()=>{begun=true;if(test)note('有在播放。聽不到的話，檢查電腦音量和耳機。')};
+    u.onend=u.onerror=e=>{queued=Math.max(0,queued-1);speak.held.delete(u);if(e.type==='error'&&!/cancel|interrupt/.test(e.error||''))note('這個聲音唸不出來，換一個試試看。',true)};
+    synth.speak(u);if(test)setTimeout(()=>{if(!begun)note('這個聲音沒有反應，在左邊換一個再試。',true)},3000);
+  }
+}
+$('try').onclick=()=>{synth?.cancel();queued=0;speak('Good evening, everyone. Thank you for coming tonight.',true);if(!synth)note('這個瀏覽器不能唸英文。',true)};
+$('mute').onclick=()=>{aloud=!aloud;$('mute').setAttribute('aria-pressed',aloud);$('mute').textContent='唸出英文：'+(aloud?'開':'關');if(!aloud){synth?.cancel();queued=0}};
+
+// The voice stays on this computer. It goes to Google only if the user presses the other button.
+async function ready(){
+  if(!local)return true;
+  const want={langs:['zh-TW'],processLocally:true};
+  if(!SR.available||!SR.install)return false;
+  const state=await SR.available(want);if(state==='available')return true;if(state==='unavailable')return false;
+  note('正在下載中文語音資料，第一次要等幾分鐘…');return await SR.install(want);
+}
+function listen(withWords=true){
+  const r=rec=new SR();r.lang='zh-TW';r.continuous=true;r.interimResults=true;if(local)r.processLocally=true;
+  if(withWords&&local&&'phrases' in r&&window.SpeechRecognitionPhrase)try{r.phrases=terms.map(t=>t[0].split(/[\/／]/)[0].trim()).filter(Boolean).map(w=>new SpeechRecognitionPhrase(w,3))}catch{}
+  let cut=false,words=withWords;
+  r.onresult=e=>{
+    fails=0;let now='';
+    for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)sentence(t);else now+=t}
+    $('hearing').textContent=now;$('talk').scrollTop=$('talk').scrollHeight;
+    // Somebody who never pauses would never be translated.
+    if(now.length>70&&!cut){cut=true;r.stop()}
+  };
+  r.onerror=e=>{
+    if(e.error==='no-speech'||e.error==='aborted')return;
+    if(e.error==='phrases-not-supported'){words=false;return}
+    if(e.error==='not-allowed'||e.error==='audio-capture'||e.error==='service-not-allowed'){stop();note(e.error==='audio-capture'?'找不到麥克風，插上麥克風再試。':'麥克風沒有被允許。按網址左邊的圖示，把麥克風改成允許。',true);return}
+    if(e.error==='language-not-supported'&&local){stop();offer();return}
+    if(++fails>4){stop();note('一直聽不到：'+e.error+'。檢查網路和麥克風，再按開始聽。',true)}
+  };
+  // Chrome stops by itself from time to time.
+  r.onend=()=>{if(rec!==r)return;$('hearing').textContent='';if(on)setTimeout(()=>{if(on&&rec===r)try{listen(words)}catch(e){stop();note('麥克風停了，再按一次開始聽。',true)}},fails?800:60)};
+  r.start();
+}
+const offer=()=>{$('cloud').hidden=false;note('這台電腦不能自己聽中文。改用網路版可以繼續，但講師的聲音會傳到 Google，先問過他可不可以。',true)};
+function stop(){on=false;const r=rec;rec=null;try{r?.abort()}catch{}lock?.release?.().catch(()=>{});lock=null;$('hearing').textContent='';show()}
+async function begin(){
+  if(!SR){note('這個瀏覽器不能聽中文。請用電腦版的 Chrome。',true);return}
+  $('go').disabled=$('cloud').disabled=true;note('正在準備…');
+  try{
+    // Both are asked for inside the click, since a download needs one.
+    const t=getTranslator(),l=ready();l.catch(()=>{});await t;
+    let can=false;try{can=await l}catch{}
+    if(!can){offer();return}
+    fails=0;on=true;listen();show();note(local?'聲音只在這台電腦裡處理。':'網路版：聲音會傳到 Google。');
+    navigator.wakeLock?.request('screen').then(x=>{if(on)lock=x;else x.release()}).catch(()=>{});
+  }catch(e){on=false;show();note(reason(e),true)}finally{$('go').disabled=$('cloud').disabled=false}
+}
+$('go').onclick=()=>{if(on){const r=rec;on=false;show();note('已停止。');try{r?.stop()}catch{}lock?.release?.().catch(()=>{});lock=null}else begin()};
+$('cloud').onclick=()=>{local=false;$('cloud').hidden=true;begin()};
+const typed=()=>{const t=$('typed').value;if(!t.trim())return;$('typed').value='';getTranslator().then(()=>note('')).catch(()=>{});sentence(t)};
+$('send').onclick=typed;$('typed').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)typed()};
+$('copy').onclick=async()=>{
+  if(!log.length){note('還沒有紀錄。');return}
+  const text=log.map(x=>x.zh+'\n'+x.en+(x.lost?'\n[沒翻對] '+x.lost.join(', '):'')+(x.ms?'\n['+(x.ms/1000).toFixed(1)+' 秒]':'')).join('\n\n');
+  try{await navigator.clipboard.writeText(text);note('已複製 '+log.length+' 句，可以貼給別人看。')}catch{note('不能複製，請直接選取畫面上的文字。',true)}
+};
+drawTerms();
+if(!SR||!('Translator' in window))note('請用電腦版的 Chrome 打開，並更新到最新版。手機和其他瀏覽器可能不能用。',true);
+}
+</script>
+</body>
+</html>
