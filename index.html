@@ -116,6 +116,7 @@ $('try').onclick=()=>{synth?.cancel();queued=0;speak('Good evening, everyone. Th
 $('mute').onclick=()=>{aloud=!aloud;$('mute').setAttribute('aria-pressed',aloud);$('mute').textContent='唸出英文：'+(aloud?'開':'關');if(!aloud){synth?.cancel();queued=0}};
 
 // Remembers the step that is running. If the page dies in it, the next visit knows which one it was.
+const phone=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 let step='',broken=false;
 const store=new Promise(res=>{try{const q=indexedDB.open('lecture',1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onsuccess=()=>res(q.result);q.onerror=()=>res(null)}catch{res(null)}});
 async function trying(name){
@@ -126,7 +127,7 @@ async function trying(name){
 addEventListener('pagehide',()=>{if(step)keep('closed',step)});
 store.then(db=>{if(!db)return;const q=db.transaction('s').objectStore('s').get('step');q.onsuccess=()=>{
   const last=q.result;if(!last||step||last===read('closed',''))return;trying('');
-  if(last.startsWith('listen')){broken=true;offer('上次用電腦版聽中文時，Chrome 閃退了，所以先停用。')}
+  if(last.startsWith('listen')){broken=true;if(phone)return;offer('上次用電腦版聽中文時，Chrome 閃退了，所以先停用。')}
   else note('上次在準備翻譯資料時閃退了。先把 Chrome 更新到最新版，再按開始聽。',true);
 }});
 
@@ -164,6 +165,9 @@ async function begin(){
   if(!SR){note('這個瀏覽器不能聽中文。請用電腦版的 Chrome。',true);return}
   $('go').disabled=$('cloud').disabled=$('again').disabled=true;note('正在準備…');
   try{
+    // Chrome on a phone cannot listen by itself, and asking for it can close the page.
+    if(phone&&!('Translator' in window)){note('這支手機的 Chrome 還不能翻譯。請改用電腦的 Chrome 打開。',true);return}
+    if(local&&phone){offer('手機不能自己聽中文。');$('again').hidden=true;return}
     if(local&&broken){offer('電腦版上次閃退了。');return}
     // One thing at a time, so that two downloads do not run together.
     if(!translator){await trying('translate');await getTranslator();await trying('')}
@@ -188,7 +192,8 @@ $('copy').onclick=async()=>{
   try{await navigator.clipboard.writeText(text);note('已複製 '+log.length+' 句，可以貼給別人看。')}catch{note('不能複製，請直接選取畫面上的文字。',true)}
 };
 drawTerms();
-if(!SR||!('Translator' in window))note('請用電腦版的 Chrome 打開，並更新到最新版。手機和其他瀏覽器可能不能用。',true);
+if(phone&&!('Translator' in window))note('收音和翻譯請用電腦的 Chrome 打開，手機還不能用。',true);
+else if(!SR||!('Translator' in window))note('請用電腦版的 Chrome 打開，並更新到最新版。手機和其他瀏覽器可能不能用。',true);
 }
 </script>
 </body>
