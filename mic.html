@@ -68,7 +68,9 @@ async function link(room,hear,send,onmessage,onstate){
   };
 }
 const $=i=>document.getElementById(i),SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-let on=false,rec=null,line=null,servers=0,heard=0,count=Date.now(),full='',sent=0,pause,last=0,fails=0,shown=0,lock=null;const recent=[];
+let on=false,rec=null,line=null,servers=0,heard=0,count=Date.now(),full='',sent=0,pause,last=0,fails=0,shown=0,lock=null,started=0,words=0;
+// Safari goes deaf when it is started again too soon after it stopped.
+const apple=/iPad|iPhone|Macintosh/.test(navigator.userAgent),rest=apple?1100:200;const recent=[];
 const note=(t,bad)=>{$('note').textContent=t;$('note').classList.toggle('bad',!!bad)};
 function state(){const live=servers>0&&Date.now()-heard<30000;document.body.classList.toggle('pc',live);$('pc').textContent=!servers?'正在連線':live?'電腦已連線':'等電腦打開網頁'}
 // What was said and not sent yet goes to the computer.
@@ -78,7 +80,7 @@ function push(){
   recent.push({n:++count,zh});if(recent.length>3)recent.shift();line?.send({list:recent});
 }
 function hear(e){
-  last=Date.now();fails=0;let text='',final=true;
+  last=Date.now();fails=0;if(!words++)note('聽到了，正在傳給電腦。螢幕要開著。');let text='',final=true;
   // Some phones repeat what was said before in each new result.
   for(let i=0;i<e.results.length;i++){const t=e.results[i][0].transcript;text=text&&t.startsWith(text)?t:text+t;final=e.results[i].isFinal}
   if(!text||text===full&&!final)return;
@@ -89,10 +91,11 @@ function hear(e){
   if(now&&Date.now()-shown>500){shown=Date.now();line?.send({now})}
   clearTimeout(pause);
   // Safari seldom says that a sentence is over, so a short silence counts as the end.
-  if(final||now.length>70)push();else pause=setTimeout(push,1300);
+  if(final||now.length>45)push();else pause=setTimeout(push,apple?900:1200);
 }
 function listen(){
-  const r=rec=new SR();r.lang='zh-TW';r.continuous=true;r.interimResults=true;full='';sent=0;last=Date.now();
+  const r=rec=new SR();r.lang='zh-TW';r.continuous=true;r.interimResults=true;full='';sent=0;last=started=Date.now();
+  r.onaudiostart=()=>{if(rec===r&&!words)note('麥克風開了，請說話。')};r.onspeechstart=()=>{if(rec===r&&!words)note('有聲音，正在聽是什麼字…')};
   r.onresult=e=>{if(rec===r)hear(e)};
   r.onerror=e=>{
     if(rec!==r||e.error==='no-speech'||e.error==='aborted')return;
@@ -100,21 +103,28 @@ function listen(){
     else if(e.error==='audio-capture'){stop();note('麥克風被別的 App 用了。關掉別的 App 再試。',true)}
     else if(++fails>4){stop();note('一直聽不到：'+e.error+'。檢查網路，再按開始收音。',true)}
   };
-  r.onend=()=>{if(rec!==r)return;push();if(on)setTimeout(()=>{if(on&&rec===r)again()},fails?800:80)};
+  r.onend=()=>{if(rec!==r)return;push();if(on)setTimeout(()=>{if(on&&rec===r)again()},fails?1500:rest)};
   r.start();
 }
 const again=()=>{try{listen()}catch{stop();note('收音停了，再按一次開始收音。',true)}};
 const stay=()=>{if(on&&!document.hidden)navigator.wakeLock?.request('screen').then(x=>lock=x).catch(()=>{})};
 function show(){document.body.classList.toggle('on',on);$('go').textContent=on?'停止收音':'開始收音'}
-function stop(){push();on=false;const r=rec;rec=null;try{r?.abort()}catch{}lock?.release().catch(()=>{});show()}
+let closing=0;
+function stop(){push();on=false;const r=rec;rec=null;closing=Date.now();try{r?.abort()}catch{}lock?.release().catch(()=>{});show()}
 $('go').onclick=()=>{
   if(on){stop();note('已停止。');return}
   if(!SR){note('這個瀏覽器不能聽中文。iPad 請用 Safari 打開。',true);return}
-  on=true;fails=0;$('now').textContent='';show();note('正在聽。螢幕要開著，不要切到別的 App。');again();stay();
+  on=true;fails=words=0;$('now').textContent='';show();note('正在打開麥克風…');const left=rest-(Date.now()-closing);if(left>0)setTimeout(()=>{if(on&&!rec)again()},left);else again();stay();
 };
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(on){stop();note('離開畫面就會停止收音。再按一次開始收音。',true)}}else stay()});
-// Listening can hang without a word. After a long silence it starts afresh.
-setInterval(()=>{if(on&&rec&&Date.now()-last>25000){const r=rec;last=Date.now();rec=null;try{r.abort()}catch{}push();setTimeout(()=>{if(on&&!rec)again()},300)}},5000);
+// Listening can hang without a word. Then it is closed, and opened again after a rest.
+setInterval(()=>{
+  if(!on||!rec)return;const quiet=Date.now()-last;
+  if(!words&&Date.now()-started>9000)note('9 秒沒有聽到字。靠近一點說話，或停止後再按一次。',true);
+  if(quiet<20000)return;
+  const r=rec;let gone=false;const go=()=>{if(gone)return;gone=true;setTimeout(()=>{if(on&&!rec)again()},rest)};
+  push();rec=null;last=Date.now();r.onend=go;try{r.abort()}catch{}setTimeout(go,3000);
+},1000);
 const room=location.hash.slice(1);
 if(!/^[\w-]{12}\.[\w-]{22}$/.test(room)){$('pc').textContent='沒有連線';$('now').textContent='請掃電腦上「用 iPad 收音」的 QR code。';$('go').disabled=true}
 else link(room,'pc','mic',m=>{heard=Date.now();state()},n=>{servers=n;state();if(n)line?.send({hi:1})}).then(x=>{line=x;setInterval(()=>{state();line.send({hi:1})},10000);if(servers)line.send({hi:1})});
