@@ -28,9 +28,9 @@ aside{grid-area:side;background:var(--side);border-left:1px solid var(--line);pa
 </head>
 <body>
 <header><h1>講課即時翻譯</h1><span id="status">還沒開始</span></header>
-<main id="talk"><div id="empty"><b>開始之前</b><ol><li>戴上耳機，不然麥克風會聽到英文的聲音，又拿去翻譯</li><li>按「開始聽」，問你能不能用麥克風時，選允許</li><li>第一次要下載中文和翻譯的資料，等它跑完</li></ol></div><p id="hearing"></p></main>
+<main id="talk"><div id="empty"><b>開始之前</b><ol><li>戴上耳機，不然麥克風會聽到英文的聲音，又拿去翻譯</li><li>按「開始聽」，問你能不能用麥克風時，選允許</li><li>第一次要下載翻譯和中文的資料，等它跑完</li></ol></div><p id="hearing"></p></main>
 <section id="bar">
-<div class="row"><button id="go">開始聽</button><button id="cloud" hidden>改用網路版（聲音會傳到 Google）</button><button id="mute" aria-pressed="true">唸出英文：開</button><select id="voice" aria-label="英文聲音"></select><button id="try">試聽</button></div>
+<div class="row"><button id="go">開始聽</button><button id="cloud" hidden>改用網路版（聲音會傳到 Google）</button><button id="again" hidden>再試一次電腦版</button><button id="mute" aria-pressed="true">唸出英文：開</button><select id="voice" aria-label="英文聲音"></select><button id="try">試聽</button></div>
 <div class="row"><input id="typed" aria-label="打中文測試翻譯" placeholder="不想用說的，可以打中文測試" autocomplete="off"><button id="send">翻譯</button><button id="copy">複製紀錄</button></div>
 <p id="note" aria-live="polite"></p>
 </section>
@@ -115,6 +115,21 @@ function speak(text,test){
 $('try').onclick=()=>{synth?.cancel();queued=0;speak('Good evening, everyone. Thank you for coming tonight.',true);if(!synth)note('這個瀏覽器不能唸英文。',true)};
 $('mute').onclick=()=>{aloud=!aloud;$('mute').setAttribute('aria-pressed',aloud);$('mute').textContent='唸出英文：'+(aloud?'開':'關');if(!aloud){synth?.cancel();queued=0}};
 
+// Remembers the step that is running. If the page dies in it, the next visit knows which one it was.
+let step='',broken=false;
+const store=new Promise(res=>{try{const q=indexedDB.open('lecture',1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onsuccess=()=>res(q.result);q.onerror=()=>res(null)}catch{res(null)}});
+async function trying(name){
+  step=name&&name+' '+Date.now();const value=step,db=await store;if(!db)return;
+  await new Promise(done=>{try{const t=db.transaction('s','readwrite',{durability:'strict'});t.objectStore('s').put(value,'step');t.oncomplete=t.onerror=t.onabort=done}catch{done()}});
+}
+// Closing the page in the usual way is no crash.
+addEventListener('pagehide',()=>{if(step)keep('closed',step)});
+store.then(db=>{if(!db)return;const q=db.transaction('s').objectStore('s').get('step');q.onsuccess=()=>{
+  const last=q.result;if(!last||step||last===read('closed',''))return;trying('');
+  if(last.startsWith('listen')){broken=true;offer('上次用電腦版聽中文時，Chrome 閃退了，所以先停用。')}
+  else note('上次在準備翻譯資料時閃退了。先把 Chrome 更新到最新版，再按開始聽。',true);
+}});
+
 // The voice stays on this computer. It goes to Google only if the user presses the other button.
 async function ready(){
   if(!local)return true;
@@ -123,12 +138,11 @@ async function ready(){
   const state=await SR.available(want);if(state==='available')return true;if(state==='unavailable')return false;
   note('正在下載中文語音資料，第一次要等幾分鐘…');return await SR.install(want);
 }
-function listen(withWords=true){
+function listen(){
   const r=rec=new SR();r.lang='zh-TW';r.continuous=true;r.interimResults=true;if(local)r.processLocally=true;
-  if(withWords&&local&&'phrases' in r&&window.SpeechRecognitionPhrase)try{r.phrases=terms.map(t=>t[0].split(/[\/／]/)[0].trim()).filter(Boolean).map(w=>new SpeechRecognitionPhrase(w,3))}catch{}
-  let cut=false,words=withWords;
+  let cut=false;
   r.onresult=e=>{
-    fails=0;let now='';
+    fails=0;if(step)trying('');let now='';
     for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)sentence(t);else now+=t}
     $('hearing').textContent=now;$('talk').scrollTop=$('talk').scrollHeight;
     // Somebody who never pauses would never be translated.
@@ -136,31 +150,36 @@ function listen(withWords=true){
   };
   r.onerror=e=>{
     if(e.error==='no-speech'||e.error==='aborted')return;
-    if(e.error==='phrases-not-supported'){words=false;return}
     if(e.error==='not-allowed'||e.error==='audio-capture'||e.error==='service-not-allowed'){stop();note(e.error==='audio-capture'?'找不到麥克風，插上麥克風再試。':'麥克風沒有被允許。按網址左邊的圖示，把麥克風改成允許。',true);return}
     if(e.error==='language-not-supported'&&local){stop();offer();return}
     if(++fails>4){stop();note('一直聽不到：'+e.error+'。檢查網路和麥克風，再按開始聽。',true)}
   };
   // Chrome stops by itself from time to time.
-  r.onend=()=>{if(rec!==r)return;$('hearing').textContent='';if(on)setTimeout(()=>{if(on&&rec===r)try{listen(words)}catch(e){stop();note('麥克風停了，再按一次開始聽。',true)}},fails?800:60)};
+  r.onend=()=>{if(rec!==r)return;$('hearing').textContent='';if(on)setTimeout(()=>{if(on&&rec===r)try{listen()}catch(e){stop();note('麥克風停了，再按一次開始聽。',true)}},fails?800:60)};
   r.start();
 }
-const offer=()=>{$('cloud').hidden=false;note('這台電腦不能自己聽中文。改用網路版可以繼續，但講師的聲音會傳到 Google，先問過他可不可以。',true)};
-function stop(){on=false;const r=rec;rec=null;try{r?.abort()}catch{}lock?.release?.().catch(()=>{});lock=null;$('hearing').textContent='';show()}
+const offer=(why='這台電腦不能自己聽中文。')=>{$('cloud').hidden=$('again').hidden=false;note(why+'可以改用網路版，但講師的聲音會傳到 Google，先問過他可不可以。',true)};
+function stop(){trying('');on=false;const r=rec;rec=null;try{r?.abort()}catch{}lock?.release?.().catch(()=>{});lock=null;$('hearing').textContent='';show()}
 async function begin(){
   if(!SR){note('這個瀏覽器不能聽中文。請用電腦版的 Chrome。',true);return}
-  $('go').disabled=$('cloud').disabled=true;note('正在準備…');
+  $('go').disabled=$('cloud').disabled=$('again').disabled=true;note('正在準備…');
   try{
-    // Both are asked for inside the click, since a download needs one.
-    const t=getTranslator(),l=ready();l.catch(()=>{});await t;
-    let can=false;try{can=await l}catch{}
-    if(!can){offer();return}
+    if(local&&broken){offer('電腦版上次閃退了。');return}
+    // One thing at a time, so that two downloads do not run together.
+    if(!translator){await trying('translate');await getTranslator();await trying('')}
+    if(local){
+      await trying('listen');
+      let can=false;try{can=await ready()}catch(e){if(e?.name==='NotAllowedError'){await trying('');note('翻譯準備好了。再按一次開始聽，準備中文語音。');return}}
+      if(!can){await trying('');offer();return}
+    }
     fails=0;on=true;listen();show();note(local?'聲音只在這台電腦裡處理。':'網路版：聲音會傳到 Google。');
+    if(local)setTimeout(()=>{if(on&&step)trying('')},20000);
     navigator.wakeLock?.request('screen').then(x=>{if(on)lock=x;else x.release()}).catch(()=>{});
-  }catch(e){on=false;show();note(reason(e),true)}finally{$('go').disabled=$('cloud').disabled=false}
+  }catch(e){trying('');on=false;show();note(reason(e),true)}finally{$('go').disabled=$('cloud').disabled=$('again').disabled=false}
 }
-$('go').onclick=()=>{if(on){const r=rec;on=false;show();note('已停止。');try{r?.stop()}catch{}lock?.release?.().catch(()=>{});lock=null}else begin()};
-$('cloud').onclick=()=>{local=false;$('cloud').hidden=true;begin()};
+$('go').onclick=()=>{if(on){trying('');const r=rec;on=false;show();note('已停止。');try{r?.stop()}catch{}lock?.release?.().catch(()=>{});lock=null}else begin()};
+$('cloud').onclick=()=>{local=false;$('cloud').hidden=$('again').hidden=true;begin()};
+$('again').onclick=()=>{local=true;broken=false;$('cloud').hidden=$('again').hidden=true;begin()};
 const typed=()=>{const t=$('typed').value;if(!t.trim())return;$('typed').value='';getTranslator().then(()=>note('')).catch(()=>{});sentence(t)};
 $('send').onclick=typed;$('typed').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)typed()};
 $('copy').onclick=async()=>{
