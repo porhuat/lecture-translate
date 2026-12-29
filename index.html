@@ -39,7 +39,7 @@ aside{grid-area:side;background:var(--side);border-left:1px solid var(--line);pa
 {
 const $=i=>document.getElementById(i),SR=window.SpeechRecognition||window.webkitSpeechRecognition,pair={sourceLanguage:'zh-Hant',targetLanguage:'en'};
 const read=(k,d)=>{try{return JSON.parse(localStorage.getItem('lecture '+k))??d}catch{return d}},keep=(k,v)=>{try{localStorage.setItem('lecture '+k,JSON.stringify(v))}catch{}};
-let terms=read('terms',[['一貫道','I-Kuan Tao'],['點傳師/典傳師','Dian Chuan Shi'],['求道','receive the Tao'],['道親','Tao members'],['佛堂','temple'],['講師','lecturer'],['天命','Heavenly Mandate'],['彌勒佛','Maitreya Buddha'],['濟公活佛','Ji Gong Living Buddha']]);
+let terms=read('terms',[['一貫道','I-Kuan Tao'],['點傳師/典傳師','Dian Chuan Shi'],['求道','receive the Tao'],['道親','Tao members'],['佛堂','temple'],['天命','Heavenly Mandate'],['彌勒佛','Maitreya Buddha'],['濟公活佛','Ji Gong Living Buddha']]);
 let on=false,rec=null,translator=null,making=null,local=true,aloud=true,chain=Promise.resolve(),lock=null,fails=0;const log=[];
 const note=(t,bad)=>{$('note').textContent=t;$('note').classList.toggle('bad',!!bad)};
 const show=()=>{document.body.classList.toggle('on',on);$('status').textContent=on?'正在聽':'已停止';$('go').textContent=on?'停止':'開始聽'};
@@ -77,15 +77,17 @@ function sentence(zh){
     try{
       const {text,used}=fix(zh),out=(await (await getTranslator()).translate(text)).trim();item.en=out;
       $('talk').querySelector('.now')?.classList.remove('now');d.classList.add('now');mark(en,out,used);
-      const lost=used.filter(w=>!out.toLowerCase().includes(w.toLowerCase()));
+      const lost=used.filter(w=>!new RegExp(forms(w),'i').test(out));
       if(lost.length){const p=document.createElement('p');p.className='miss';p.textContent='這個詞沒有翻對：'+lost.join('、');d.append(p);item.lost=lost}
       item.ms=Math.round(performance.now()-start);speak(out);
     }catch(e){en.textContent='（沒有翻譯）';item.en='(failed)';note(reason(e),true)}
     $('talk').scrollTo({top:$('talk').scrollHeight,behavior:'smooth'});
   });
 }
+// "receive the Tao" may come back as "receiving the Tao" or "received the Tao".
+const forms=w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').split(' ').map(x=>/^[a-z]{4,}$/.test(x)?x.replace(/e?s?$/,'')+'[a-z]{0,4}':x).join('\\s+');
 function mark(el,text,used){
-  const words=[...used].sort((a,b)=>b.length-a.length).map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+  const words=[...used].sort((a,b)=>b.length-a.length).map(forms);
   if(!words.length){el.textContent=text;return}
   el.replaceChildren(...text.split(new RegExp('('+words.join('|')+')','i')).map((t,i)=>{if(i%2){const m=document.createElement('mark');m.textContent=t;return m}return t}));
 }
@@ -184,7 +186,7 @@ async function begin(){
 $('go').onclick=()=>{if(on){trying('');const r=rec;on=false;show();note('已停止。');try{r?.stop()}catch{}lock?.release?.().catch(()=>{});lock=null}else begin()};
 $('cloud').onclick=()=>{local=false;$('cloud').hidden=$('again').hidden=true;begin()};
 $('again').onclick=()=>{local=true;broken=false;$('cloud').hidden=$('again').hidden=true;begin()};
-const typed=()=>{const t=$('typed').value;if(!t.trim())return;$('typed').value='';getTranslator().then(()=>note('')).catch(()=>{});sentence(t)};
+const typed=()=>{const t=$('typed').value;if(!t.trim())return;$('typed').value='';getTranslator().then(()=>note('')).catch(()=>{});(t.match(/[^。！？!?\n]+[。！？!?]*/g)||[t]).forEach(sentence)};
 $('send').onclick=typed;$('typed').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)typed()};
 $('copy').onclick=async()=>{
   if(!log.length){note('還沒有紀錄。');return}
